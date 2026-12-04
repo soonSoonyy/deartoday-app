@@ -135,7 +135,8 @@ async function requestChatReply(babyName, babyGender, tone, customTone, recentDi
   const res = await fetch('/api/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ babyName, babyGender, tone, customTone, recentDiaries, messages })
+    // 휴대폰의 현재 시각을 같이 보내서, 시간대에 맞게 대화하도록 함.
+    body: JSON.stringify({ babyName, babyGender, tone, customTone, recentDiaries, messages, localHour: new Date().getHours() })
   });
   if (!res.ok) throw new Error('답장을 받아오지 못했어요.');
   const data = await res.json();
