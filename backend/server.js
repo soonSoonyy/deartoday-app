@@ -9,6 +9,8 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import cookieParser from 'cookie-parser';
 import rateLimit from 'express-rate-limit';
+import helmet from 'helmet';
+import crypto from 'crypto';
 
 dotenv.config();
 
@@ -66,6 +68,73 @@ const MAX_OUTPUT_TOKENS = 2048;
 
 const EMPTY_DATA = { babyName: '', babyGender: '', tone: 'plain', customTone: '', letterLength: 'medium', entries: {} };
 
+// ---- 저장 데이터 암호화 (AES-256-GCM) ----
+// 대화·편지(entries)와 아기 이름을 서버 키로 암호화한 뒤 DB에 저장함.
+// DB가 통째로 새더라도 이 키 없이는 내용을 읽을 수 없음.
+// 키: DATA_ENCRYPTION_KEY = 32바이트를 hex(64자) 또는 base64로. 예) openssl rand -hex 32
+// ⚠️ 이 키를 잃어버리면 암호화된 일기는 영영 복구할 수 없음 → 안전한 곳에 꼭 따로 보관.
+// ⚠️ JWT_SECRET과 별개라서, JWT_SECRET을 바꿔도 일기는 그대로 읽힘.
+const ENC_PREFIX = 'enc:v1:';
+const DATA_KEY = parseDataKey(process.env.DATA_ENCRYPTION_KEY);
+
+function parseDataKey(value) {
+  const raw = (value || '').trim();
+  if (!raw) return null;
+  const buf = /^[0-9a-fA-F]{64}$/.test(raw) ? Buffer.from(raw, 'hex') : Buffer.from(raw, 'base64');
+  if (buf.length !== 32) {
+    // 잘못된 키로 뜨면 저장/복호화가 꼬이므로 아예 기동하지 않음.
+    console.error('\n❌ DATA_ENCRYPTION_KEY 형식이 잘못됐어요. 32바이트 키(hex 64자)여야 해요. 예) openssl rand -hex 32\n');
+    process.exit(1);
+  }
+  return buf;
+}
+
+// 키가 없거나 맞지 않아 기존 일기를 읽을 수 없을 때 쓰는 오류.
+// 이 상태에서 저장을 허용하면 기존 일기를 빈 값으로 덮어쓸 수 있어서, 저장도 막음.
+class DataLockedError extends Error {}
+
+const isSealed = (v) => typeof v === 'string' && v.startsWith(ENC_PREFIX);
+
+// aad(추가 인증 데이터)에 사용자 ID를 묶어서, 암호문을 다른 사람 행으로 옮겨 붙여도 열리지 않게 함.
+function sealText(plain, aad) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', DATA_KEY, iv);
+  cipher.setAAD(Buffer.from(aad));
+  const ct = Buffer.concat([cipher.update(String(plain), 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return ENC_PREFIX + [iv, tag, ct].map(b => b.toString('base64')).join(':');
+}
+
+function openText(sealed, aad) {
+  if (!DATA_KEY) throw new DataLockedError('암호화된 데이터가 있는데 DATA_ENCRYPTION_KEY가 없어요.');
+  try {
+    const [iv, tag, ct] = sealed.slice(ENC_PREFIX.length).split(':').map(s => Buffer.from(s, 'base64'));
+    const decipher = crypto.createDecipheriv('aes-256-gcm', DATA_KEY, iv);
+    decipher.setAAD(Buffer.from(aad));
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
+  } catch {
+    throw new DataLockedError('저장된 데이터를 복호화하지 못했어요(키가 다르거나 데이터가 손상됨).');
+  }
+}
+
+// entries(JSON) ↔ 저장 형태. 키가 있으면 { _enc: "enc:v1:..." }로, 없으면 평문 그대로.
+function encodeEntries(userId, entries) {
+  if (!DATA_KEY) return entries || {};
+  return { _enc: sealText(JSON.stringify(entries || {}), `entries:${userId}`) };
+}
+function decodeEntries(userId, stored) {
+  if (stored && isSealed(stored._enc)) return JSON.parse(openText(stored._enc, `entries:${userId}`));
+  return stored || {};
+}
+function encodeName(userId, name) {
+  if (!DATA_KEY || !name) return name || '';
+  return sealText(name, `baby_name:${userId}`);
+}
+function decodeName(userId, stored) {
+  return isSealed(stored) ? openText(stored, `baby_name:${userId}`) : (stored || '');
+}
+
 // ---- 저장소 계층: 사용자(users) + 사용자별 일기(diaries) ----
 // DB 모드(Postgres/Supabase)와 파일 모드(JSON) 둘 다 지원함.
 // 파일 모드 구조: { users: [ {id, email, passwordHash, provider, providerId, displayName, createdAt} ],
@@ -89,12 +158,21 @@ function writeFileDb() {
 
 async function initStorage() {
   if (USE_DB) {
-    // Supabase 같은 관리형 DB는 SSL 연결을 요구함(관리형 인증서라 체인 검증 없이 암호화만 사용).
-    // 로컬/사설 Postgres는 보통 SSL이 없어 연결이 실패하므로, localhost 연결에서만 SSL을 끔.
+    // 관리형 DB(Neon 등)는 SSL로 연결하고, 인증서까지 검증해서 가짜 서버(중간자)에 붙지 않게 함.
+    // 연결 문자열의 sslmode 값은 라이브러리 버전에 따라 검증을 약하게 만들 수 있어서 떼어내고,
+    // 항상 "인증서 검증"으로 고정함. 로컬 Postgres는 보통 SSL이 없어 localhost에서만 SSL을 끔.
     const isLocal = /@(localhost|127\.0\.0\.1|\[::1\])[:/]/.test(DATABASE_URL);
+    let connectionString = DATABASE_URL;
+    if (!isLocal) {
+      try {
+        const u = new URL(DATABASE_URL);
+        ['sslmode', 'uselibpqcompat', 'sslrootcert', 'sslcert', 'sslkey'].forEach(k => u.searchParams.delete(k));
+        connectionString = u.toString();
+      } catch { /* URL 형식이 아니면 원본 그대로 사용 */ }
+    }
     pool = new pg.Pool({
-      connectionString: DATABASE_URL,
-      ssl: isLocal ? false : { rejectUnauthorized: false }
+      connectionString,
+      ssl: isLocal ? false : { rejectUnauthorized: true }
     });
     // 서버가 켜질 때 테이블을 자동으로 만들어, 사용자가 SQL을 따로 실행할 필요 없음.
     await pool.query(`
@@ -127,12 +205,49 @@ async function initStorage() {
     await pool.query(`ALTER TABLE diaries ADD COLUMN IF NOT EXISTS custom_tone TEXT NOT NULL DEFAULT '';`);
     await pool.query(`ALTER TABLE diaries ADD COLUMN IF NOT EXISTS letter_length TEXT NOT NULL DEFAULT 'medium';`);
     console.log('✅ 저장소: Postgres(DB) 연결됨 — 계정/일기가 사용자별로 영구 보존돼요.');
+    await migrateToEncrypted();
   } else {
     if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
     fileDb = readFileDb();
     writeFileDb();
     console.log('ℹ️  저장소: 로컬 파일(diary-data.json) — DATABASE_URL이 없어 파일에 저장해요.');
   }
+}
+
+// 서버가 켜질 때, 아직 평문으로 남아 있는 일기를 암호화해 둠(키가 있을 때만).
+// 이미 암호화된 행은 현재 키로 열리는지 점검만 함.
+// 저장 도중 사용자가 새로 저장한 경우를 덮어쓰지 않도록 updated_at이 그대로일 때만 바꿈.
+async function migrateToEncrypted() {
+  if (!DATA_KEY) {
+    const { rows } = await pool.query(`SELECT count(*)::int AS n FROM diaries WHERE entries ? '_enc';`);
+    if (rows[0].n > 0) {
+      console.error(`\n❌ 암호화된 일기 ${rows[0].n}건이 있는데 DATA_ENCRYPTION_KEY가 없어요. 키를 다시 설정하기 전까지 해당 일기는 열 수 없어요.\n`);
+    } else {
+      console.warn('\n⚠️  DATA_ENCRYPTION_KEY가 없어 일기를 암호화하지 않고 저장해요. 운영에서는 꼭 설정해줘.\n');
+    }
+    return;
+  }
+  const { rows } = await pool.query('SELECT user_id, baby_name, entries, updated_at::text AS ts FROM diaries;');
+  let migrated = 0;
+  let unreadable = 0;
+  for (const r of rows) {
+    try {
+      const entries = decodeEntries(r.user_id, r.entries);
+      const name = decodeName(r.user_id, r.baby_name);
+      const needs = !isSealed(r.entries?._enc) || (r.baby_name && !isSealed(r.baby_name));
+      if (!needs) continue;
+      const res = await pool.query(
+        'UPDATE diaries SET entries = $2, baby_name = $3 WHERE user_id = $1 AND updated_at::text = $4;',
+        [r.user_id, JSON.stringify(encodeEntries(r.user_id, entries)), encodeName(r.user_id, name), r.ts]
+      );
+      migrated += res.rowCount;
+    } catch (e) {
+      if (e instanceof DataLockedError) unreadable += 1; else throw e;
+    }
+  }
+  if (migrated) console.log(`🔒 기존 일기 ${migrated}건을 암호화했어요.`);
+  if (unreadable) console.error(`\n❌ 일기 ${unreadable}건이 현재 DATA_ENCRYPTION_KEY로 열리지 않아요. 키가 바뀌지 않았는지 확인해줘.\n`);
+  console.log('🔒 저장 데이터 암호화: 켜짐');
 }
 
 // ---- 사용자 조회/생성 ----
@@ -196,9 +311,11 @@ async function loadData(userId) {
   if (USE_DB) {
     const { rows } = await pool.query('SELECT baby_name, baby_gender, tone, custom_tone, letter_length, entries FROM diaries WHERE user_id = $1;', [userId]);
     if (rows.length === 0) return { ...EMPTY_DATA };
-    return { babyName: rows[0].baby_name || '', babyGender: rows[0].baby_gender || '', tone: rows[0].tone || 'plain', customTone: rows[0].custom_tone || '', letterLength: rows[0].letter_length || 'medium', entries: rows[0].entries || {} };
+    const r = rows[0];
+    return { babyName: decodeName(userId, r.baby_name), babyGender: r.baby_gender || '', tone: r.tone || 'plain', customTone: r.custom_tone || '', letterLength: r.letter_length || 'medium', entries: decodeEntries(userId, r.entries) };
   }
-  return { ...EMPTY_DATA, ...(fileDb.diaries[userId] || {}) };
+  const d = fileDb.diaries[userId] || {};
+  return { ...EMPTY_DATA, ...d, babyName: decodeName(userId, d.babyName), entries: decodeEntries(userId, d.entries) };
 }
 
 async function saveDataStore(userId, babyName, babyGender, tone, customTone, letterLength, entries) {
@@ -213,11 +330,23 @@ async function saveDataStore(userId, babyName, babyGender, tone, customTone, let
       `INSERT INTO diaries (user_id, baby_name, baby_gender, tone, custom_tone, letter_length, entries, updated_at)
        VALUES ($1,$2,$3,$4,$5,$6,$7, now())
        ON CONFLICT (user_id) DO UPDATE SET baby_name = $2, baby_gender = $3, tone = $4, custom_tone = $5, letter_length = $6, entries = $7, updated_at = now();`,
-      [userId, name, gender, toneVal, customVal, lenVal, JSON.stringify(items)]
+      [userId, encodeName(userId, name), gender, toneVal, customVal, lenVal, JSON.stringify(encodeEntries(userId, items))]
     );
     return;
   }
-  fileDb.diaries[userId] = { babyName: name, babyGender: gender, tone: toneVal, customTone: customVal, letterLength: lenVal, entries: items };
+  fileDb.diaries[userId] = { babyName: encodeName(userId, name), babyGender: gender, tone: toneVal, customTone: customVal, letterLength: lenVal, entries: encodeEntries(userId, items) };
+  writeFileDb();
+}
+
+// 회원 탈퇴: 계정과 그 계정의 일기·대화를 모두 영구 삭제함(DB는 ON DELETE CASCADE로 일기도 함께 삭제).
+async function deleteUserAndData(userId) {
+  if (USE_DB) {
+    await pool.query('DELETE FROM diaries WHERE user_id = $1;', [userId]);
+    await pool.query('DELETE FROM users WHERE id = $1;', [userId]);
+    return;
+  }
+  delete fileDb.diaries[userId];
+  fileDb.users = fileDb.users.filter(u => String(u.id) !== String(userId));
   writeFileDb();
 }
 
@@ -245,6 +374,41 @@ if (JWT_SECRET === 'dev-insecure-secret-change-me') {
 const app = express();
 // Fly/Render 같은 리버스 프록시 뒤에서 실제 클라이언트 IP를 얻기 위함(레이트리밋이 IP 기준).
 app.set('trust proxy', 1);
+// 서버 종류(Express)를 응답에 드러내지 않음.
+app.disable('x-powered-by');
+
+// ---- 보안 헤더 ----
+// CSP: 우리 서버와 구글 폰트 외의 스크립트·연결을 막아, 혹시 악성 코드가 끼어들어도
+// 대화 내용을 다른 서버로 빼돌리지 못하게 함. 다른 사이트가 앱을 iframe에 넣는 것도 막음.
+// HSTS: 한 번 접속한 브라우저는 이후 항상 https로만 접속하게 함.
+const IS_HTTPS = APP_BASE_URL.startsWith('https://');
+app.use(helmet({
+  contentSecurityPolicy: {
+    useDefaults: false,
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'"],
+      styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+      fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
+      imgSrc: ["'self'", 'data:', 'blob:'],
+      connectSrc: ["'self'"],
+      manifestSrc: ["'self'"],
+      workerSrc: ["'self'"],
+      objectSrc: ["'none'"],
+      baseUri: ["'self'"],
+      formAction: ["'self'"],
+      frameAncestors: ["'none'"],
+      ...(IS_HTTPS ? { upgradeInsecureRequests: [] } : {})
+    }
+  },
+  hsts: IS_HTTPS ? { maxAge: 180 * 24 * 60 * 60 } : false,
+  crossOriginEmbedderPolicy: false
+}));
+// API 응답(대화·일기 등 개인 데이터)은 브라우저나 중간 서버에 캐시되지 않게 함.
+app.use('/api', (req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  next();
+});
 // 앱은 같은 출처(백엔드가 프론트까지 서빙)로 동작하므로 CORS를 앱 주소로만 허용.
 app.use(cors({ origin: APP_BASE_URL, credentials: true }));
 // 요청 본문 크기 제한(대용량 요청으로 인한 서비스 거부 방지).
@@ -813,6 +977,26 @@ app.post('/api/auth/logout', (req, res) => {
   res.json({ ok: true });
 });
 
+// 회원 탈퇴. 실수·도용 방지를 위해 이메일 계정은 비밀번호를,
+// 소셜(구글/카카오) 계정은 "탈퇴" 입력을 한 번 더 확인함.
+app.post('/api/auth/delete-account', authLimiter, requireAuth, async (req, res) => {
+  try {
+    const { password, confirm } = req.body || {};
+    if (req.user.passwordHash) {
+      const ok = typeof password === 'string' && await bcrypt.compare(password, req.user.passwordHash);
+      if (!ok) return res.status(401).json({ error: '비밀번호가 맞지 않아요.' });
+    } else if (confirm !== '탈퇴') {
+      return res.status(400).json({ error: '확인을 위해 "탈퇴"라고 입력해주세요.' });
+    }
+    await deleteUserAndData(req.userId);
+    clearSession(res);
+    res.json({ ok: true });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: '탈퇴를 처리하지 못했어요. 잠시 후 다시 시도해주세요.' });
+  }
+});
+
 // 소셜 로그인으로 들어온 사용자를 찾거나 새로 만듦.
 async function upsertOAuthUser(provider, providerId, email, displayName) {
   const existing = await findUserByProvider(provider, providerId);
@@ -930,7 +1114,7 @@ app.get('/api/data', requireAuth, async (req, res) => {
     res.json(await loadData(req.userId));
   } catch (e) {
     console.error(e);
-    res.status(500).json({ error: '데이터를 불러오지 못했어요.' });
+    res.status(e instanceof DataLockedError ? 503 : 500).json({ error: '데이터를 불러오지 못했어요.' });
   }
 });
 
@@ -944,11 +1128,18 @@ app.post('/api/data', requireAuth, async (req, res) => {
     const safeName = typeof babyName === 'string' ? babyName.slice(0, 40) : '';
     // 직접 입력 말투: 길이 제한 + 줄바꿈 제거(프롬프트 구조 보호).
     const safeCustom = typeof customTone === 'string' ? customTone.replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+    // entries는 날짜별 객체여야 함(배열·문자열 등은 거부).
+    const isPlainObject = entries && typeof entries === 'object' && !Array.isArray(entries);
+    if (entries !== undefined && !isPlainObject) {
+      return res.status(400).json({ error: '데이터 형식이 올바르지 않아요.' });
+    }
+    // 기존 일기를 지금 키로 열 수 없는 상태면 저장을 막음(빈 화면 상태로 덮어써서 일기가 사라지는 것 방지).
+    await loadData(req.userId);
     await saveDataStore(req.userId, safeName, safeGender, safeTone, safeCustom, safeLength, entries);
     res.json({ ok: true });
   } catch (e) {
     console.error(e);
-    res.status(500).json({ error: '데이터를 저장하지 못했어요.' });
+    res.status(e instanceof DataLockedError ? 503 : 500).json({ error: '데이터를 저장하지 못했어요.' });
   }
 });
 

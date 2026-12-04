@@ -198,6 +198,16 @@ async function logout() {
   await fetch('/api/auth/logout', { method: 'POST' });
 }
 
+async function deleteAccount(payload) {
+  const res = await fetch('/api/auth/delete-account', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || '탈퇴를 처리하지 못했어요.');
+}
+
 export default function App() {
   const [loaded, setLoaded] = useState(false);
   const [authLoaded, setAuthLoaded] = useState(false);
@@ -221,7 +231,13 @@ export default function App() {
   const [showPrivacy, setShowPrivacy] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [confirmReset, setConfirmReset] = useState(false);
+  // 일기를 불러오지 못했을 때: 빈 상태로 앱을 열면 다음 저장이 기존 일기를 덮어쓰므로 화면을 막음.
+  const [loadError, setLoadError] = useState(false);
+  // 회원 탈퇴 확인 단계
+  const [confirmWithdraw, setConfirmWithdraw] = useState(false);
+  const [withdrawInput, setWithdrawInput] = useState('');
+  const [withdrawError, setWithdrawError] = useState('');
+  const [withdrawing, setWithdrawing] = useState(false);
   const scrollRef = useRef(null);
   const textareaRef = useRef(null);
 
@@ -238,10 +254,11 @@ export default function App() {
         try {
           const parsed = await fetchData();
           setData({ babyName: parsed.babyName || '', babyGender: parsed.babyGender || '', tone: parsed.tone || 'plain', customTone: parsed.customTone || '', letterLength: parsed.letterLength || 'medium', entries: parsed.entries || {} });
+          setLoaded(true);
         } catch (e) {
           console.error(e);
+          setLoadError(true);
         }
-        setLoaded(true);
       }
       setAuthLoaded(true);
     })();
@@ -253,15 +270,22 @@ export default function App() {
     try {
       const parsed = await fetchData();
       setData({ babyName: parsed.babyName || '', babyGender: parsed.babyGender || '', tone: parsed.tone || 'plain', customTone: parsed.customTone || '', letterLength: parsed.letterLength || 'medium', entries: parsed.entries || {} });
+      setLoaded(true);
     } catch (e) {
       console.error(e);
+      setLoadError(true);
     }
-    setLoaded(true);
   }, []);
 
-  const handleLogout = useCallback(async () => {
-    try { await logout(); } catch (e) { console.error(e); }
+  // 로그아웃·탈퇴 후 화면 상태를 처음으로 되돌림.
+  const resetToSignedOut = useCallback(() => {
     setUser(null);
+    setLoaded(false);
+    setLoadError(false);
+    setConfirmDelete(false);
+    setConfirmWithdraw(false);
+    setWithdrawInput('');
+    setWithdrawError('');
     setData({ babyName: '', babyGender: '', tone: 'plain', customTone: '', letterLength: 'medium', entries: {} });
     setView('chat');
     setShowPrivacy(false);
@@ -269,6 +293,26 @@ export default function App() {
     setNameInput('');
     setGenderInput('');
   }, []);
+
+  const handleWithdraw = useCallback(async () => {
+    setWithdrawError('');
+    setWithdrawing(true);
+    try {
+      await deleteAccount(user && user.provider === 'local' ? { password: withdrawInput } : { confirm: withdrawInput.trim() });
+      try { localStorage.clear(); sessionStorage.clear(); } catch { /* 무시 */ }
+      resetToSignedOut();
+    } catch (e) {
+      setWithdrawError(e.message);
+    } finally {
+      setWithdrawing(false);
+    }
+  }, [user, withdrawInput, resetToSignedOut]);
+
+  const handleLogout = useCallback(async () => {
+    try { await logout(); } catch (e) { console.error(e); }
+    resetToSignedOut();
+  }, [resetToSignedOut]);
+
 
   const persist = useCallback(async (next) => {
     setData(next);
@@ -424,23 +468,6 @@ export default function App() {
     setShowPrivacy(false);
   };
 
-  // Testing helper: wipes the backend data blob AND any browser-side storage,
-  // then reloads so the app re-mounts fresh at the onboarding screen.
-  const resetAppForTesting = async () => {
-    try {
-      await saveData('', {});
-    } catch (e) {
-      console.error('초기화 실패', e);
-    }
-    try {
-      localStorage.clear();
-      sessionStorage.clear();
-    } catch (e) {
-      console.error('브라우저 저장소 초기화 실패', e);
-    }
-    window.location.reload();
-  };
-
   // 인증 상태 확인 전엔 로딩, 로그인 안 돼 있으면 로그인 화면.
   if (!authLoaded) {
     return (
@@ -452,6 +479,28 @@ export default function App() {
 
   if (!user) {
     return <AuthScreen providers={providers} onAuthed={onAuthed} />;
+  }
+
+  if (loadError) {
+    return (
+      <div className="pd-root">
+        <div className="pd-onboard">
+          <div className="pd-onboard-moon"><Moon size={28} /></div>
+          <h1 className="pd-title">Dear, Today</h1>
+          <p className="pd-sub">일기를 불러오지 못했어요.<br />잠시 후 다시 시도해주세요.</p>
+          <button className="pd-btn-primary" onClick={() => window.location.reload()}>다시 시도</button>
+          <button className="pd-logout-btn" onClick={handleLogout}>로그아웃</button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!loaded) {
+    return (
+      <div className="pd-root">
+        <div className="pd-loading"><Loader2 className="pd-spin" size={22} /></div>
+      </div>
+    );
   }
 
   if (loaded && !data.babyName) {
@@ -674,9 +723,9 @@ export default function App() {
       )}
 
       {showPrivacy && (
-        <div className="pd-modal-backdrop" onClick={() => { setShowPrivacy(false); setConfirmDelete(false); }}>
+        <div className="pd-modal-backdrop" onClick={() => { setShowPrivacy(false); setConfirmDelete(false); setConfirmWithdraw(false); }}>
           <div className="pd-modal" onClick={e => e.stopPropagation()}>
-            <button className="pd-modal-close" onClick={() => { setShowPrivacy(false); setConfirmDelete(false); }}><X size={16} /></button>
+            <button className="pd-modal-close" onClick={() => { setShowPrivacy(false); setConfirmDelete(false); setConfirmWithdraw(false); }}><X size={16} /></button>
             <div className="pd-privacy-panel">
               <div className="pd-privacy-icon"><Settings size={20} /></div>
               <h2 className="pd-privacy-title">설정</h2>
@@ -747,7 +796,7 @@ export default function App() {
               <ul className="pd-privacy-text">
                 <li>작성하신 대화와 일기는 본인 계정에만 연결되어 안전하게 보관돼요. 다른 분은 볼 수 없어요.</li>
                 <li>일기를 완성할 때 대화 내용이 AI에게 전달돼요. 민감한 정보는 되도록 적게 남기시는 걸 권해드려요.</li>
-                <li>언제든지 아래에서 저장된 일기를 모두 삭제하실 수 있어요.</li>
+                <li>언제든지 아래에서 저장된 일기를 모두 삭제하거나, 회원 탈퇴로 계정까지 완전히 지우실 수 있어요.</li>
               </ul>
               {!confirmDelete ? (
                 <button className="pd-btn-danger" onClick={() => setConfirmDelete(true)}>
@@ -767,6 +816,33 @@ export default function App() {
                 <p className="pd-tone-label">도움받기</p>
                 <HelpList />
                 <p className="pd-help-disclaimer">{HELP_DISCLAIMER}</p>
+              </div>
+
+              <div className="pd-withdraw">
+                {!confirmWithdraw ? (
+                  <button className="pd-withdraw-link" onClick={() => { setConfirmWithdraw(true); setWithdrawInput(''); setWithdrawError(''); }}>
+                    회원 탈퇴
+                  </button>
+                ) : (
+                  <div className="pd-privacy-confirm">
+                    <p>탈퇴하시면 계정과 지금까지의 모든 대화·편지가 영구 삭제돼요. 삭제된 내용은 되돌릴 수 없어요.</p>
+                    <input
+                      className="pd-input"
+                      type={user && user.provider === 'local' ? 'password' : 'text'}
+                      value={withdrawInput}
+                      onChange={e => setWithdrawInput(e.target.value)}
+                      placeholder={user && user.provider === 'local' ? '비밀번호를 입력해주세요' : '확인을 위해 "탈퇴"라고 입력해주세요'}
+                      autoComplete={user && user.provider === 'local' ? 'current-password' : 'off'}
+                    />
+                    {withdrawError && <p className="pd-withdraw-error">{withdrawError}</p>}
+                    <div className="pd-privacy-actions">
+                      <button className="pd-btn-secondary" onClick={() => setConfirmWithdraw(false)} disabled={withdrawing}>취소</button>
+                      <button className="pd-btn-danger" onClick={handleWithdraw} disabled={withdrawing || !withdrawInput.trim()}>
+                        {withdrawing ? '처리 중…' : '탈퇴할게요'}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </div>
