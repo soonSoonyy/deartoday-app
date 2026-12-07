@@ -1,0 +1,237 @@
+/* ==========================================================
+   Notion-style snippet for Obsidian (데스크톱 + 안드로이드)
+   위치: <볼트>/.obsidian/snippets/notion-style.css
+   켜기: 설정 → 모양(Appearance) → CSS 스니펫 → notion-style 토글
+   기본 테마(Default)에서 가장 잘 맞습니다.
+   ========================================================== */
+
+/* ---------- 색상 / 글꼴 ---------- */
+body {
+  --font-text-theme: -apple-system, BlinkMacSystemFont, "Segoe UI", "Pretendard",
+    "Apple SD Gothic Neo", "Noto Sans KR", Helvetica, Arial, sans-serif;
+  --font-interface-theme: var(--font-text-theme);
+  --font-monospace-theme: "SFMono-Regular", Menlo, Consolas, "D2Coding", monospace;
+
+  --font-text-size: 16px;
+  --line-height-normal: 1.65;
+  --file-line-width: 760px;          /* 노션처럼 가운데 좁은 본문 */
+
+  --radius-s: 4px;
+  --radius-m: 6px;
+  --radius-l: 8px;
+
+  --h1-size: 1.875em;
+  --h2-size: 1.5em;
+  --h3-size: 1.25em;
+  --h4-size: 1.1em;
+  --h5-size: 1em;
+  --h6-size: 1em;
+  --h1-weight: 700;
+  --h2-weight: 600;
+  --h3-weight: 600;
+  --heading-spacing: 1.6em;
+
+  --inline-title-size: 2.5em;
+  --inline-title-weight: 700;
+
+  --checkbox-radius: 3px;
+  --checkbox-size: 16px;
+}
+
+.theme-light {
+  --background-primary: #ffffff;
+  --background-primary-alt: #fbfbfa;
+  --background-secondary: #f7f7f5;    /* 노션 사이드바 색 */
+  --background-secondary-alt: #f1f1ef;
+  --background-modifier-hover: rgba(55, 53, 47, 0.06);
+  --background-modifier-border: rgba(55, 53, 47, 0.09);
+
+  --text-normal: #37352f;              /* 노션 본문 색 */
+  --text-muted: rgba(55, 53, 47, 0.65);
+  --text-faint: rgba(55, 53, 47, 0.45);
+
+  --text-accent: #2383e2;
+  --interactive-accent: #2383e2;
+  --link-color: #37352f;
+  --link-external-color: #37352f;
+
+  --code-background: rgba(135, 131, 120, 0.15);
+  --code-normal: #eb5757;               /* 인라인 코드 빨간 글씨 */
+  --blockquote-border-color: #37352f;
+  --text-highlight-bg: rgba(251, 243, 219, 1);
+}
+
+.theme-dark {
+  --background-primary: #191919;
+  --background-primary-alt: #202020;
+  --background-secondary: #202020;
+  --background-secondary-alt: #252525;
+  --background-modifier-hover: rgba(255, 255, 255, 0.055);
+  --background-modifier-border: rgba(255, 255, 255, 0.094);
+
+  --text-normal: rgba(255, 255, 255, 0.81);
+  --text-muted: rgba(255, 255, 255, 0.55);
+  --text-faint: rgba(255, 255, 255, 0.35);
+
+  --text-accent: #529cca;
+  --interactive-accent: #2383e2;
+  --link-color: rgba(255, 255, 255, 0.81);
+  --link-external-color: rgba(255, 255, 255, 0.81);
+
+  --code-background: rgba(135, 131, 120, 0.15);
+  --code-normal: #ff7369;
+  --blockquote-border-color: rgba(255, 255, 255, 0.81);
+  --text-highlight-bg: rgba(89, 86, 59, 0.6);
+}
+
+/* ---------- 제목 (페이지 타이틀) ---------- */
+.inline-title {
+  margin-top: 1.2em;
+  margin-bottom: 0.4em;
+  letter-spacing: -0.01em;
+}
+
+.markdown-rendered h1, .markdown-rendered h2, .markdown-rendered h3,
+.HyperMD-header-1, .HyperMD-header-2, .HyperMD-header-3 {
+  letter-spacing: -0.01em;
+}
+
+/* 노션처럼 h1/h2 아래 구분선 없음, 위쪽 여백만 */
+.markdown-rendered h1 { margin-top: 2em; margin-bottom: 0.3em; }
+.markdown-rendered h2 { margin-top: 1.4em; margin-bottom: 0.2em; }
+.markdown-rendered h3 { margin-top: 1em;  margin-bottom: 0.1em; }
+
+/* ---------- 링크: 밑줄 스타일 ---------- */
+.markdown-rendered a,
+.cm-s-obsidian span.cm-hmd-internal-link,
+.cm-s-obsidian span.cm-link {
+  text-decoration: underline;
+  text-decoration-color: var(--text-faint);
+  text-underline-offset: 3px;
+  font-weight: 500;
+}
+.markdown-rendered a:hover { text-decoration-color: var(--text-normal); }
+
+/* ---------- 인라인 코드 ---------- */
+.markdown-rendered code,
+.cm-s-obsidian span.cm-inline-code {
+  border-radius: 4px;
+  padding: 0.2em 0.4em;
+  font-size: 85%;
+}
+
+/* ---------- 코드 블록 ---------- */
+.markdown-rendered pre {
+  background: var(--background-secondary);
+  border-radius: var(--radius-m);
+  padding: 1.6em 1.4em;
+}
+.markdown-rendered pre code { color: var(--text-normal); padding: 0; }
+
+/* ---------- 인용문 ---------- */
+.markdown-rendered blockquote {
+  border-left: 3px solid var(--blockquote-border-color);
+  padding: 0 0.9em;
+  background: none;
+  font-style: normal;
+}
+
+/* ---------- 콜아웃 → 노션 콜아웃 박스 ---------- */
+.callout {
+  border: none;
+  border-radius: var(--radius-s);
+  background-color: var(--background-secondary) !important;
+  padding: 16px 16px 16px 12px;
+  mix-blend-mode: normal;
+}
+.callout-title { color: var(--text-normal); font-weight: 600; }
+.callout[data-callout="note"],    .callout[data-callout="info"]    { background-color: rgba(35, 131, 226, 0.08) !important; }
+.callout[data-callout="tip"],     .callout[data-callout="success"] { background-color: rgba(68, 131, 97, 0.10) !important; }
+.callout[data-callout="warning"], .callout[data-callout="question"]{ background-color: rgba(217, 115, 13, 0.10) !important; }
+.callout[data-callout="danger"],  .callout[data-callout="bug"],
+.callout[data-callout="failure"]                                   { background-color: rgba(212, 76, 71, 0.10) !important; }
+
+/* ---------- 체크박스 ---------- */
+input[type="checkbox"] {
+  border: 1.5px solid var(--text-normal);
+  border-radius: var(--checkbox-radius);
+}
+input[type="checkbox"]:checked {
+  background-color: var(--interactive-accent);
+  border-color: var(--interactive-accent);
+}
+.markdown-rendered .task-list-item.is-checked,
+.markdown-source-view .HyperMD-task-line[data-task="x"] {
+  color: var(--text-faint);
+  text-decoration: line-through;
+}
+
+/* ---------- 표 ---------- */
+.markdown-rendered table { border-collapse: collapse; width: 100%; font-size: 0.92em; }
+.markdown-rendered th {
+  background: transparent;
+  color: var(--text-muted);
+  font-weight: 500;
+  text-align: left;
+}
+.markdown-rendered th, .markdown-rendered td {
+  border: 1px solid var(--background-modifier-border);
+  padding: 7px 10px;
+}
+.markdown-rendered tr:hover td { background: var(--background-modifier-hover); }
+
+/* ---------- 구분선 ---------- */
+.markdown-rendered hr {
+  border: none;
+  border-top: 1px solid var(--background-modifier-border);
+  margin: 1.5em 0;
+}
+
+/* ---------- 이미지 ---------- */
+.markdown-rendered img { border-radius: var(--radius-s); }
+
+/* ---------- 태그 → 노션 셀렉트 칩 ---------- */
+a.tag, .cm-hashtag {
+  background-color: rgba(227, 226, 224, 0.6);
+  color: var(--text-normal) !important;
+  border: none;
+  border-radius: 3px;
+  padding: 1px 6px;
+  font-size: 0.85em;
+  text-decoration: none !important;
+}
+.theme-dark a.tag, .theme-dark .cm-hashtag { background-color: rgba(255, 255, 255, 0.094); }
+.cm-hashtag-begin { padding-right: 0; border-radius: 3px 0 0 3px; }
+.cm-hashtag-end   { padding-left: 0;  border-radius: 0 3px 3px 0; }
+
+/* ---------- 속성(Properties) → 노션 페이지 속성 ---------- */
+.metadata-container {
+  --metadata-label-text-color: var(--text-faint);
+  --metadata-divider-color: transparent;
+  margin-bottom: 1.5em;
+}
+.metadata-property:hover { background: var(--background-modifier-hover); border-radius: 4px; }
+
+/* ---------- 사이드바 파일 목록 ---------- */
+.nav-file-title, .nav-folder-title {
+  border-radius: 4px;
+  font-size: 14px;
+  color: var(--text-muted);
+}
+.nav-file-title.is-active {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+  font-weight: 500;
+}
+.nav-folder-title { font-weight: 500; }
+
+/* ---------- 모바일 보정 ---------- */
+.is-mobile {
+  --file-line-width: 100%;
+  --inline-title-size: 2em;
+}
+.is-mobile .markdown-rendered,
+.is-mobile .markdown-source-view.mod-cm6 .cm-content {
+  padding-left: 4px;
+  padding-right: 4px;
+}
