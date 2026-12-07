@@ -45,3 +45,19 @@
 > [!warning] ⚠️ 주의
 > 주황 박스
 ```
+
+## 5. 새 노트를 자동으로 노션 페이지처럼 만들기 (Templater)
+
+새 노트를 만들면 아이콘, 태그, 상태, 생성일 속성이 자동으로 들어갑니다.
+
+1. 설정 → 커뮤니티 플러그인 → **Templater** 설치 후 활성화
+2. Obsidian에서 `_templates` 폴더를 만들고, 그 안에 `노션 기본` 노트를 만든 뒤
+   `_templates/노션 기본.md` 내용을 그대로 붙여넣기
+3. Templater 설정:
+   - **Template folder location**: `_templates`
+   - **Trigger Templater on new file creation**: 켜기
+   - **Enable folder templates**: 켜기 → **Add new folder template**
+     → 폴더 `/`, 템플릿 `_templates/노션 기본.md`
+4. 설정 → 편집기 → **문서 내 속성(Properties in document)**: `표시(Visible)`
+5. (선택) **Iconize** 설정 → Frontmatter 사용 켜기, 키를 `icon`으로
+   → 파일 목록에 노트 아이콘이 표시됩니다.
